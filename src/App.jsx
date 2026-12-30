@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Sidebar from './components/Sidebar';
 import Login from './components/Login';
 import POS from './pages/POS';
@@ -18,6 +18,7 @@ export default function App() {
   const [authError, setAuthError] = useState('');
   const [page, setPage] = useState('pos');
   const [refresh, setRefresh] = useState(0);
+  const sessionUserIdRef = useRef(null);
 
   const allowedPages = useMemo(() => {
     if (!access) return [];
@@ -47,6 +48,13 @@ export default function App() {
       if (data.user) loadAccess(data.user);
     });
     const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      // Supabase also fires this when the browser tab regains focus or the token
+      // is refreshed. Resetting access then would unmount the open page and lose
+      // the cart, so only react when a different user signs in or out.
+      const nextUserId = session?.user?.id || null;
+      if (nextUserId && nextUserId === sessionUserIdRef.current) return;
+      sessionUserIdRef.current = nextUserId;
+
       api.clearCache();
       setUser(session?.user || null);
       setAccess(null);
