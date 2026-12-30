@@ -124,17 +124,6 @@ async function insertPaymentRow(row) {
   return data;
 }
 
-async function deletePaymentRowsForOrder(orderId) {
-  if (!supabaseConfigured) {
-    mem.pos_payments = mem.pos_payments.filter(p => p.pos_order_id !== orderId);
-    return true;
-  }
-
-  const { error } = await supabase.from('pos_payments').delete().eq('pos_order_id', orderId);
-  if (error) throw new Error(`Failed to remove payments for order: ${error.message}`);
-  return true;
-}
-
 function cleanUserRow(row) {
   const permissions = row.is_admin ? ALL_PERMISSION_IDS : normalizePermissions(row.permissions);
   return {
@@ -218,6 +207,22 @@ async function dbDelete(table, id) {
   const { error } = await supabase.from(table).delete().eq('id', id);
   if (error) throw error;
   return true;
+}
+
+// Database functions from supabase/04_safe_orders.sql. Each one runs completely
+// or not at all.
+async function dbCall(name, params) {
+  const { data, error } = await supabase.rpc(name, params);
+  if (error) throw error;
+  return data;
+}
+
+// Demo mode only: with Supabase, stock changes happen inside the functions above.
+function changeDemoStock(items, direction) {
+  for (const item of items) {
+    const product = mem.products.find(p => p.id === item.product_id);
+    if (product) product.quantity += direction * Number(item.quantity || 0);
+  }
 }
 
 export const api = {
@@ -306,11 +311,6 @@ export const api = {
   updateProduct: (id, row) => dbUpdate('products', id, row),
   deleteProduct: (id) => dbDelete('products', id),
 
-  updateProductStock: async (id, qtyDelta) => {
-    const product = await dbGet('products', id);
-    return dbUpdate('products', id, { quantity: Math.max(0, Number(product?.quantity || 0) + Number(qtyDelta || 0)) });
-  },
-
   listSuppliers: () => dbList('suppliers', 'name'),
   listSupplierCategories: () => dbList('supplier_categories', 'created_at'),
   createSupplierCategory: (row) => dbInsert('supplier_categories', row),
@@ -341,7 +341,12 @@ export const api = {
     for (const item of items) await dbInsert('supplier_order_items', { ...item, supplier_order_id: created.id });
     return created;
   },
-  updateSupplierOrder: (id, row) => dbUpdate('supplier_orders', id, row),
+  receiveSupplierOrder: async (id) => {
+    if (supabaseConfigured) return dbCall('receive_supplier_order', { p_order_id: id });
+
+    changeDemoStock(await dbListWhere('supplier_order_items', 'supplier_order_id', id), 1);
+    return dbUpdate('supplier_orders', id, { status: 'arrived', arrived_at: now() });
+  },
   deleteSupplierOrder: async (id) => {
     await dbDeleteWhere('supplier_order_items', 'supplier_order_id', id);
     return dbDelete('supplier_orders', id);
@@ -350,12 +355,16 @@ export const api = {
   listPosOrders: () => dbList('pos_orders', 'created_at'),
   listPosOrderItems: () => dbList('pos_order_items', 'created_at'),
   listPosOrderItemsForOrders: (orderIds) => dbListWhereIn('pos_order_items', 'pos_order_id', orderIds),
+  // Sending the same order_code again returns the saved order, so a retry is safe.
   createPosOrder: async (order, items) => {
+    if (supabaseConfigured) return dbCall('create_pos_order', { p_order: order, p_items: items });
+
+    const short = items.find(i => Number(i.quantity) > Number(mem.products.find(p => p.id === i.product_id)?.quantity || 0));
+    if (short) throw new Error(`Not enough stock: ${short.product_name}.`);
+
     const created = await dbInsert('pos_orders', { ...order, order_code: order.order_code || idCode('POS'), paid_at: order.paid ? now() : null });
-    for (const item of items) {
-      await dbInsert('pos_order_items', { ...item, pos_order_id: created.id });
-      await api.updateProductStock(item.product_id, -Number(item.quantity || 0));
-    }
+    for (const item of items) await dbInsert('pos_order_items', { ...item, pos_order_id: created.id });
+    changeDemoStock(items, -1);
     if (created.paid) {
       await insertPaymentRow({
         pos_order_id: created.id,
@@ -396,9 +405,10 @@ export const api = {
     return payment;
   },
   deletePosOrder: async (id) => {
-    const orderItems = await dbListWhere('pos_order_items', 'pos_order_id', id);
-    for (const item of orderItems) await api.updateProductStock(item.product_id, Number(item.quantity || 0));
-    await deletePaymentRowsForOrder(id);
+    if (supabaseConfigured) return dbCall('delete_pos_order', { p_order_id: id });
+
+    changeDemoStock(await dbListWhere('pos_order_items', 'pos_order_id', id), 1);
+    mem.pos_payments = mem.pos_payments.filter(p => p.pos_order_id !== id);
     await dbDeleteWhere('pos_order_items', 'pos_order_id', id);
     return dbDelete('pos_orders', id);
   },

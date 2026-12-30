@@ -136,14 +136,7 @@ export default function Suppliers({ refreshKey, refresh }) {
     if (markingArrivedId) return;
     setMarkingArrivedId(o.id);
     try {
-      for (const it of items.filter(i => i.supplier_order_id === o.id)) {
-        await api.updateProductStock(it.product_id, Number(it.quantity));
-      }
-
-      await api.updateSupplierOrder(o.id, {
-        status: 'arrived',
-        arrived_at: new Date().toISOString()
-      });
+      await api.receiveSupplierOrder(o.id);
 
       await load();
       refresh();

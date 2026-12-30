@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Minus, Plus, Search, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
-import { money } from '../lib/utils';
+import { idCode, money } from '../lib/utils';
 import { allocateDiscountedProfit, discountedTotals, finalPrice, lineProfitTotal, profitPrice } from '../lib/pricing';
 import { useToast } from '../components/ToastProvider';
 import { useBusyGuard } from '../lib/useBusyGuard';
@@ -123,15 +123,24 @@ export default function POS({ refreshKey, refresh }) {
   const total = totals.total;
   const discountedProfit = totals.profit;
   const discountValue = totals.discountAmount;
+  // If a sale fails (for example the connection drops after it was saved), trying
+  // the same cart again reuses its order code so it can't be saved twice.
+  const lastAttemptRef = useRef(null);
+  useEffect(() => { if (!cart.length) lastAttemptRef.current = null; }, [cart]);
+
   const [submitting, guardSubmit] = useBusyGuard();
   const submit = guardSubmit(async (paid) => {
     if (!cart.length) return toast('Add products before submitting an order', 'error');
     const orderItems = allocateDiscountedProfit(cart, discountValue).map(i => ({ product_id: i.product_id, product_name: i.name, unit_price: i.price, profit_price: i.profit_price, quantity: i.quantity, total_price: i.price * i.quantity, total_profit: i.total_profit }));
+    const order = { client_name: clientName || null, subtotal, discount_type: discountType, discount_value: Number(discount || 0), total_price: total, total_profit: discountedProfit, paid };
+    const contents = JSON.stringify([order, orderItems]);
+    if (lastAttemptRef.current?.contents !== contents) lastAttemptRef.current = { contents, order_code: idCode('POS') };
     try {
-      await api.createPosOrder({ client_name: clientName || null, subtotal, discount_type: discountType, discount_value: Number(discount || 0), total_price: total, total_profit: discountedProfit, paid }, orderItems);
+      await api.createPosOrder({ ...order, order_code: lastAttemptRef.current.order_code }, orderItems);
       setCart([]); setDiscount(0); setClientName(''); refresh(); toast(paid ? 'Order submitted successfully' : 'Order saved as Not Paid');
     } catch (err) {
       toast(err.message || 'Could not submit order', 'error');
+      refresh();
     }
   });
 
